@@ -127,6 +127,7 @@ Im `localStorage` liegen:
 | `kb.oppview.<leagueId>` | Spaltenzahl und Spieltag der Gegner-Spalte, damit sie beim Laden nicht springt |
 | `kb.lineup.<leagueId>` | dein Aufstellungsentwurf, bis die Seite neu startet oder du auf „Laden“ klickst |
 | `kb.stats.<leagueId>` | Rangliste und Punkte je Spieltag aller Manager, eine Stunde gültig |
+| `kb.adjustments.<leagueId>` | Korrekturen der Liga-Admins an Punkten und Budget mit Datum, weil Kickbase sie nur rund zwei Monate liefert |
 | `kb.performance.<leagueId>.<playerId>` | Punkte je Spieltag eines Spielers, sechs Stunden gültig |
 | `kb.theme` | die Wahl zwischen hellem und dunklem Design |
 

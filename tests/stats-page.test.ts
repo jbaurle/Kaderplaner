@@ -6,7 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KickbaseError, type KickbaseClient } from '../src/api/kickbase.js';
-import type { LeagueRanking, ManagerPerformance, PointAdjustment } from '../src/api/types.js';
+import type { LeagueAdjustment, LeagueRanking, ManagerPerformance } from '../src/api/types.js';
 import { loadStats, saveStats } from '../src/state/stats.js';
 import { StatsPage } from '../src/ui/stats-page.js';
 
@@ -52,7 +52,7 @@ function fakeClient() {
     getMe: vi.fn().mockResolvedValue({ id: 'a', name: 'Anna' }),
     getLeagueRanking: vi.fn().mockResolvedValue(RANKING),
     getManagerPerformance: vi.fn((_league: string, id: string) => Promise.resolve(PERFORMANCES[id])),
-    getPointAdjustments: vi.fn((): Promise<PointAdjustment[]> => Promise.resolve([])),
+    getAdjustments: vi.fn((): Promise<LeagueAdjustment[]> => Promise.resolve([])),
   };
 }
 
@@ -101,7 +101,7 @@ describe('StatsPage: Daten', () => {
     expect(client.getMe).toHaveBeenCalledTimes(1);
     expect(client.getLeagueRanking).toHaveBeenCalledWith('L1');
     expect(client.getManagerPerformance).toHaveBeenCalledTimes(2);
-    expect(client.getPointAdjustments).toHaveBeenCalledWith('L1');
+    expect(client.getAdjustments).toHaveBeenCalledWith('L1');
     expect(layer.querySelector('.st-place')?.textContent).toContain('2.');
     expect(layer.querySelectorAll('.st-mine')).toHaveLength(4);
 
@@ -435,21 +435,25 @@ describe('StatsPage: Punktkorrekturen', () => {
   /** Einen Tag nach dem Anstoß von Spieltag `day`. */
   const during = (day: number): string => new Date(Date.parse(kickoffOf(day)) + DAY_MS).toISOString();
   const squash = (text: string | null | undefined): string => (text ?? '').replace(/\s+/g, ' ').trim();
+  const LEGEND = 'Grün ist der Spieltagssieg, Δ der Rückstand auf Platz 1, seitwärts blättern zeigt die übrigen Spieltage.';
+  /** Die Hinweis-Absätze unter der Tabelle, von oben nach unten. */
+  const notes = (layer: Element): string[] =>
+    [...layer.querySelectorAll('.st-matrix-scroll ~ .st-note')].map((p) => squash(p.textContent));
 
   /** Anna mit Saisonsumme `net` neben der Summe ihrer Spieltage, dazu der Feed. */
-  function withAdjustments(net: number, feed: PointAdjustment[]) {
+  function withAdjustments(net: number, feed: LeagueAdjustment[]) {
     const client = fakeClient();
     const anna = performance('a', [100, 50, 120, 70]);
     anna.seasons[0]!.totalPoints += net;
     const all: Record<string, ManagerPerformance> = { ...PERFORMANCES, a: anna };
     client.getManagerPerformance.mockImplementation((_l: string, id: string) => Promise.resolve(all[id]));
-    client.getPointAdjustments.mockResolvedValue(feed);
+    client.getAdjustments.mockResolvedValue(feed);
     return client;
   }
 
   it('zieht den Abzug von Gesamt ab, markiert den Namen und nennt die Buchung', async () => {
     const date = during(3);
-    const { layer } = open(withAdjustments(-300, [{ managerId: 'a', amount: -300, date }]));
+    const { layer } = open(withAdjustments(-300, [{ managerId: 'a', kind: 'points', amount: -300, date }]));
     await settle();
     // Der Kopf im Tab Ich rechnet schon mit dem Abzug: 340 - 300.
     expect(layer.querySelector('.st-hero-main b')?.textContent).toBe('40 Punkte');
@@ -458,39 +462,106 @@ describe('StatsPage: Punktkorrekturen', () => {
     expect(texts(layer, '.st-matrix tbody tr:last-child .st-col-total')).toEqual(['40']);
     expect(texts(layer, '.st-matrix tbody tr:last-child .st-adjust--minus')).toEqual(['-300']);
     expect(layer.querySelectorAll('.st-matrix .st-adjust')).toHaveLength(1);
-    const note = layer.querySelector('.st-matrix-scroll + .st-note');
-    expect(squash(note?.textContent)).toBe(
-      `-300 Anna: 300 Punkte abgezogen am ${DATE.format(new Date(date))}. Gesamt enthält den Abzug, die Spieltage nicht.`,
-    );
+    expect(notes(layer)).toEqual([
+      `-300 Anna: 300 Punkte abgezogen am ${DATE.format(new Date(date))}.`,
+      `Gesamt enthält den Abzug, die Spieltage nicht. ${LEGEND}`,
+    ]);
+  });
+
+  it('ohne Korrektur steht nur die Legende da', async () => {
+    const { layer } = open();
+    await settle();
+    click(layer, '[data-tab="tabelle"]');
+    expect(notes(layer)).toEqual([LEGEND]);
   });
 
   it('heben sich Abzug und Bonus auf, fehlt die Marke, die Buchungen stehen da', async () => {
     const minus = during(1);
     const plus = during(2);
     const { layer } = open(withAdjustments(0, [
-      { managerId: 'a', amount: 100, date: plus },
-      { managerId: 'a', amount: -100, date: minus },
+      { managerId: 'a', kind: 'points', amount: 100, date: plus },
+      { managerId: 'a', kind: 'points', amount: -100, date: minus },
     ]));
     await settle();
     click(layer, '[data-tab="tabelle"]');
     expect(layer.querySelector('.st-matrix .st-adjust')).toBeNull();
     expect(texts(layer, '.st-matrix tbody tr:last-child .st-col-total')).toEqual(['340']);
-    expect(squash(layer.querySelector('.st-matrix-scroll + .st-note')?.textContent)).toBe(
-      `Anna: -100 am ${DATE.format(new Date(minus))}, +100 am ${DATE.format(new Date(plus))}.` +
-        ' Gesamt enthält Abzüge und Boni, die Spieltage nicht.',
+    expect(notes(layer)).toEqual([
+      `Anna: -100 am ${DATE.format(new Date(minus))}, +100 am ${DATE.format(new Date(plus))}.`,
+      `Gesamt enthält Abzüge und Boni, die Spieltage nicht. ${LEGEND}`,
+    ]);
+  });
+
+  it('nennt eine Geldstrafe vom selben Tag in derselben Zeile', async () => {
+    const date = during(3);
+    const { layer } = open(withAdjustments(-300, [
+      { managerId: 'a', kind: 'budget', amount: -10_000_000, date },
+      { managerId: 'a', kind: 'points', amount: -300, date },
+    ]));
+    await settle();
+    click(layer, '[data-tab="tabelle"]');
+    // Marke und Gesamt zählen nur die Punkte.
+    expect(texts(layer, '.st-matrix tbody tr:last-child .st-adjust--minus')).toEqual(['-300']);
+    expect(texts(layer, '.st-matrix tbody tr:last-child .st-col-total')).toEqual(['40']);
+    expect(notes(layer)).toEqual([
+      `-300 Anna: 300 Punkte, 10 Mio. € am ${DATE.format(new Date(date))}.`,
+      `Gesamt enthält den Abzug, die Spieltage nicht. ${LEGEND}`,
+    ]);
+  });
+
+  it('eine reine Geldstrafe steht ohne Marke da und ändert Gesamt nicht', async () => {
+    const date = during(2);
+    const { layer } = open(withAdjustments(0, [{ managerId: 'a', kind: 'budget', amount: -2_500_000, date }]));
+    await settle();
+    click(layer, '[data-tab="tabelle"]');
+    expect(layer.querySelector('.st-matrix .st-adjust')).toBeNull();
+    expect(texts(layer, '.st-matrix tbody tr:last-child .st-col-total')).toEqual(['340']);
+    expect(notes(layer)).toEqual([
+      `Anna: 2,5 Mio. € abgezogen am ${DATE.format(new Date(date))}.`,
+      LEGEND,
+    ]);
+  });
+
+  it('Punkte und Geld an verschiedenen Tagen stehen der Reihe nach da', async () => {
+    const early = during(1);
+    const late = during(3);
+    const { layer } = open(withAdjustments(-300, [
+      { managerId: 'a', kind: 'budget', amount: -10_000_000, date: late },
+      { managerId: 'a', kind: 'points', amount: -300, date: early },
+    ]));
+    await settle();
+    click(layer, '[data-tab="tabelle"]');
+    expect(notes(layer)[0]).toBe(
+      `-300 Anna: -300 am ${DATE.format(new Date(early))}, -10 Mio. € am ${DATE.format(new Date(late))}.`,
     );
+  });
+
+  it('behält das Datum, wenn der Feed die Buchung später nicht mehr liefert', async () => {
+    const date = during(3);
+    const first = open(withAdjustments(-300, [{ managerId: 'a', kind: 'points', amount: -300, date }]));
+    await settle();
+    first.layer.remove();
+    // Der Cache der Statistik ist weg, der Feed inzwischen leer.
+    localStorage.removeItem('kb.stats.L1');
+
+    const { layer, client } = open(withAdjustments(-300, []));
+    await settle();
+    expect(client.getAdjustments).toHaveBeenCalledTimes(1);
+    click(layer, '[data-tab="tabelle"]');
+    expect(notes(layer)[0]).toBe(`-300 Anna: 300 Punkte abgezogen am ${DATE.format(new Date(date))}.`);
   });
 
   it('ohne Feed steht der Abzug trotzdem in Gesamt, nur ohne Datum', async () => {
     const client = withAdjustments(-300, []);
-    client.getPointAdjustments.mockRejectedValue(new KickbaseError(500, 'kaputt'));
+    client.getAdjustments.mockRejectedValue(new KickbaseError(500, 'kaputt'));
     const { layer } = open(client);
     await settle();
     click(layer, '[data-tab="tabelle"]');
     expect(texts(layer, '.st-matrix tbody tr:last-child .st-col-total')).toEqual(['40']);
-    expect(squash(layer.querySelector('.st-matrix-scroll + .st-note')?.textContent)).toBe(
-      '-300 Anna: 300 Punkte abgezogen. Gesamt enthält den Abzug, die Spieltage nicht.',
-    );
+    expect(notes(layer)).toEqual([
+      '-300 Anna: 300 Punkte abgezogen.',
+      `Gesamt enthält den Abzug, die Spieltage nicht. ${LEGEND}`,
+    ]);
   });
 });
 

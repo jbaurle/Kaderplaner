@@ -283,7 +283,7 @@ describe('Punktkorrekturen', () => {
     const season = buildLeagueSeason({
       ...base,
       performances: { ...base.performances, c: performance('c', C, [], true, -100) },
-      adjustments: [{ managerId: 'c', amount: -100, date: during(3) }],
+      adjustments: [{ managerId: 'c', kind: 'points', amount: -100, date: during(3) }],
     })!;
     const cem = season.managers.find((m) => m.id === 'c')!;
     expect(cem.adjustments).toEqual([{ amount: -100, date: during(3), day: 3 }]);
@@ -305,9 +305,9 @@ describe('Punktkorrekturen', () => {
       ...base,
       performances: { ...base.performances, c: performance('c', C, [], true, -350) },
       adjustments: [
-        { managerId: 'c', amount: 50, date: during(4) },
-        { managerId: 'c', amount: -100, date: during(2) },
-        { managerId: 'c', amount: -300, date: during(1) },
+        { managerId: 'c', kind: 'points', amount: 50, date: during(4) },
+        { managerId: 'c', kind: 'points', amount: -100, date: during(2) },
+        { managerId: 'c', kind: 'points', amount: -300, date: during(1) },
       ],
     })!;
     const cem = season.managers.find((m) => m.id === 'c')!;
@@ -335,11 +335,30 @@ describe('Punktkorrekturen', () => {
       ...base,
       performances: { ...base.performances, c: cem },
       adjustments: [
-        { managerId: 'c', amount: -100, date: during(2) },
-        { managerId: 'c', amount: -50, date: new Date(START - 120 * DAY_MS).toISOString() },
+        { managerId: 'c', kind: 'points', amount: -100, date: during(2) },
+        { managerId: 'c', kind: 'points', amount: -50, date: new Date(START - 120 * DAY_MS).toISOString() },
       ],
     })!;
     expect(season.managers.find((m) => m.id === 'c')!.adjustments).toEqual([{ amount: -100, date: during(2), day: 2 }]);
+  });
+
+  it('führt Budget-Buchungen getrennt, die Punkte bleiben unberührt', () => {
+    const base = input();
+    const season = buildLeagueSeason({
+      ...base,
+      adjustments: [
+        { managerId: 'c', kind: 'budget', amount: -10_000_000, date: during(3) },
+        { managerId: 'c', kind: 'budget', amount: 5_000_000, date: during(1) },
+      ],
+    })!;
+    const cem = season.managers.find((m) => m.id === 'c')!;
+    expect(cem.budgetAdjustments).toEqual([
+      { amount: 5_000_000, date: during(1), day: 1 },
+      { amount: -10_000_000, date: during(3), day: 3 },
+    ]);
+    expect(cem.adjustments).toEqual([]);
+    expect(standings(season).find((r) => r.manager.id === 'c')).toMatchObject({ adjustment: 0 });
+    expect(season.managers.find((m) => m.id === 'a')!.budgetAdjustments).toEqual([]);
   });
 
   it('zählt in den Meilensteinen ab dem Buchungstag', () => {
@@ -348,7 +367,7 @@ describe('Punktkorrekturen', () => {
     const season = buildLeagueSeason({
       ...base,
       performances: { ...base.performances, b: performance('b', B, [], true, -100) },
-      adjustments: [{ managerId: 'b', amount: -100, date: during(2) }],
+      adjustments: [{ managerId: 'b', kind: 'points', amount: -100, date: during(2) }],
     })!;
     const stones = milestones(season)!;
     expect(stones.longestOnTop.manager.id).toBe('a');

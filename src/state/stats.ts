@@ -1,6 +1,6 @@
 /**
  * Cache der Manager-Rangliste, je Liga ein Eintrag: die Liste aus `ranking`,
- * die Punkte je Spieltag aller Manager, die Punktkorrekturen der Admins und
+ * die Punkte je Spieltag aller Manager, die Korrekturen der Admins und
  * die eigene Nutzer-Id.
  *
  * Ohne Cache gingen bei jedem Öffnen der Statistik eine Anfrage für die Liste
@@ -9,12 +9,13 @@
  * hinterher sein; wer es genau wissen will, lädt neu.
  */
 
-import type { LeagueId, LeagueRanking, ManagerPerformance, PointAdjustment } from '../api/types.js';
+import type { LeagueAdjustment, LeagueId, LeagueRanking, ManagerPerformance } from '../api/types.js';
 import * as storage from '../storage/local.js';
 
 // v1: erste Fassung.
 // v2: Punktkorrekturen aus dem Liga-Feed.
-export const STATS_SCHEMA_VERSION = 2;
+// v3: Korrekturen tragen ihre Art, Budget kommt dazu.
+export const STATS_SCHEMA_VERSION = 3;
 
 export const MAX_AGE_MS = 60 * 60 * 1000;
 
@@ -27,8 +28,8 @@ export interface StatsCacheEntry {
   ranking: LeagueRanking;
   /** Je Manager-Id die Punkte je Spieltag. */
   performances: Record<string, ManagerPerformance>;
-  /** Punktabzüge und Boni der Liga-Admins, neueste zuerst. */
-  adjustments: PointAdjustment[];
+  /** Korrekturen der Liga-Admins an Punkten und Budget, neueste zuerst. */
+  adjustments: LeagueAdjustment[];
 }
 
 function key(leagueId: LeagueId): string {

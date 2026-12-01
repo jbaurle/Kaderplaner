@@ -6,7 +6,7 @@
  * Kein DOM, kein Netz. Alles kommt als Eingabe herein.
  */
 
-import type { LeagueRanking, ManagerPerformance, ManagerSeason, PointAdjustment } from '../api/types.js';
+import type { LeagueAdjustment, LeagueRanking, ManagerPerformance, ManagerSeason } from '../api/types.js';
 import { LIVE_BUFFER_MS } from './performance.js';
 
 /** Wie viele Spieltage eine Saison hat, solange die Daten nichts anderes sagen. */
@@ -37,10 +37,15 @@ export interface SeasonManager {
    * enthalten sie nicht, die Tabellenstände schon.
    */
   adjustments: SeasonAdjustment[];
+  /**
+   * Was die Admins am Budget gebucht haben, in Euro, älteste zuerst. Nur was
+   * der Feed oder das Gedächtnis kennt; an den Punkten ändert es nichts.
+   */
+  budgetAdjustments: SeasonAdjustment[];
 }
 
 export interface SeasonAdjustment {
-  /** Mit Vorzeichen: negativ ist ein Abzug, positiv ein Bonus. */
+  /** Mit Vorzeichen: negativ ist ein Abzug, positiv ein Bonus. Bei Budget in Euro. */
   amount: number;
   /** Buchungszeit, ISO 8601. Leer, wenn der Feed den Eintrag nicht führt. */
   date: string;
@@ -67,8 +72,8 @@ export interface BuildInput {
   performances: Record<string, ManagerPerformance>;
   /** Eigene Nutzer-Id, markiert `isMe`. */
   userId: string;
-  /** Punktkorrekturen aller Manager aus dem Liga-Feed. */
-  adjustments: PointAdjustment[];
+  /** Korrekturen aller Manager an Punkten und Budget aus dem Liga-Feed. */
+  adjustments: LeagueAdjustment[];
   /** Anstoß je Verein und Spieltag aus dem Spielplan, null ohne Score-Lauf. */
   kickoffs: Record<string, Record<number, string>> | null;
   now: number;
@@ -154,6 +159,7 @@ export function buildLeagueSeason(input: BuildInput): LeagueSeason | null {
       points.push(entry?.points ?? 0);
       won.push(entry?.won ?? false);
     }
+    const booked = input.adjustments.filter((a) => a.managerId === rank.id);
     return {
       id: rank.id,
       name: rank.name,
@@ -161,12 +167,8 @@ export function buildLeagueSeason(input: BuildInput): LeagueSeason | null {
       isMe: rank.id === userId,
       points,
       won,
-      adjustments: adjustmentsOf(
-        season,
-        previous,
-        input.adjustments.filter((a) => a.managerId === rank.id),
-        dayAt,
-      ),
+      adjustments: adjustmentsOf(season, previous, booked.filter((a) => a.kind === 'points'), dayAt),
+      budgetAdjustments: bookedThisSeason(previous, booked.filter((a) => a.kind === 'budget'), dayAt),
     };
   });
 
@@ -174,31 +176,42 @@ export function buildLeagueSeason(input: BuildInput): LeagueSeason | null {
 }
 
 /**
- * Die Korrekturen eines Managers in dieser Saison. Die Summe steht in der
- * Historie: `totalPoints` enthält sie, die Spieltage nicht (gegen die echte
- * API geprüft, 19.09.2026). Der Feed liefert Datum und Einzelbeträge. Was er
- * nicht führt, bleibt als Rest ohne Datum stehen. Einträge bis zum letzten
- * Anstoß der Vorsaison gehören noch zu der.
+ * Die Punktkorrekturen eines Managers in dieser Saison. Die Summe steht in
+ * der Historie: `totalPoints` enthält sie, die Spieltage nicht (gegen die
+ * echte API geprüft, 19.09.2026). Der Feed liefert Datum und Einzelbeträge.
+ * Was er nicht führt, bleibt als Rest ohne Datum stehen.
  */
 function adjustmentsOf(
   season: ManagerSeason,
   previous: ManagerSeason | null,
-  booked: PointAdjustment[],
+  booked: LeagueAdjustment[],
   dayAt: (time: number) => number,
 ): SeasonAdjustment[] {
   const net = season.totalPoints - season.matchdays.reduce((sum, d) => sum + d.points, 0);
+  const list = bookedThisSeason(previous, booked, dayAt);
+  const rest = net - list.reduce((sum, a) => sum + a.amount, 0);
+  if (rest !== 0) list.unshift({ amount: rest, date: '', day: 1 });
+  return list;
+}
+
+/**
+ * Die datierten Buchungen dieser Saison, älteste zuerst. Einträge bis zum
+ * letzten Anstoß der Vorsaison gehören noch zu der.
+ */
+function bookedThisSeason(
+  previous: ManagerSeason | null,
+  booked: LeagueAdjustment[],
+  dayAt: (time: number) => number,
+): SeasonAdjustment[] {
   const since = Math.max(
     Number.NEGATIVE_INFINITY,
     ...(previous?.matchdays ?? []).map((d) => timestamp(d.kickoff)).filter((t) => !Number.isNaN(t)),
   );
-  const list = booked
+  return booked
     .map((a) => ({ ...a, time: timestamp(a.date) }))
     .filter((a) => !Number.isNaN(a.time) && a.time > since)
     .sort((a, b) => a.time - b.time)
     .map((a) => ({ amount: a.amount, date: a.date, day: dayAt(a.time) }));
-  const rest = net - list.reduce((sum, a) => sum + a.amount, 0);
-  if (rest !== 0) list.unshift({ amount: rest, date: '', day: 1 });
-  return list;
 }
 
 /** Summe der Korrekturen, die in die Spieltage `from` bis `to` fielen. */

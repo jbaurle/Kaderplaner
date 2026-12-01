@@ -10,13 +10,14 @@
  * Die Ebene liegt wie die Aufstellung über dem Kaderplaner und hängt an
  * `document.body`. Anders als die Aufstellung holt sie ihre Daten selbst:
  * erst `ranking`, damit stehen Platz und Gesamttabelle sofort; dann je
- * Manager die Punkte je Spieltag und dazu die Punktkorrekturen der Admins,
+ * Manager die Punkte je Spieltag und dazu die Korrekturen der Admins,
  * bis dahin steht ein Platzhalter. Alles liegt danach eine Stunde im Cache,
- * siehe `state/stats.ts`.
+ * siehe `state/stats.ts`. Die Korrekturen bleiben zusätzlich dauerhaft auf
+ * dem Gerät, siehe `state/adjustments.ts`.
  */
 
 import { KickbaseClient, KickbaseError } from '../api/kickbase.js';
-import type { LeagueId, LeagueRanking, ManagerPerformance, PointAdjustment } from '../api/types.js';
+import type { LeagueAdjustment, LeagueId, LeagueRanking, ManagerPerformance } from '../api/types.js';
 import {
   buildLeagueSeason,
   dayStandings,
@@ -35,6 +36,7 @@ import {
   type SeasonManager,
   type StandingRow,
 } from '../compute/stats.js';
+import { rememberAdjustments } from '../state/adjustments.js';
 import { isFresh, loadStats, saveStats } from '../state/stats.js';
 import { escapeHtml, managerImageUrl } from './format.js';
 
@@ -59,6 +61,9 @@ const TABS: readonly { key: StatsTab; label: string }[] = [
 const NUMBER = new Intl.NumberFormat('de-DE');
 const num = (value: number): string => NUMBER.format(value);
 const signed = (value: number): string => (value > 0 ? '+' : '-') + num(Math.abs(value));
+const MILLIONS = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });
+/** "10 Mio. €", ohne Vorzeichen. */
+const money = (euros: number): string => `${MILLIONS.format(Math.abs(euros) / 1_000_000)} Mio. €`;
 const DATE = new Intl.DateTimeFormat('de-DE', {
   day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Berlin',
 });
@@ -83,7 +88,7 @@ export class StatsPage {
   private userId = '';
   private ranking: LeagueRanking | null = null;
   private performances: Record<string, ManagerPerformance> = {};
-  private adjustments: PointAdjustment[] = [];
+  private adjustments: LeagueAdjustment[] = [];
   private season: LeagueSeason | null = null;
   private loading = false;
   private error: string | null = null;
@@ -122,7 +127,8 @@ export class StatsPage {
     this.userId = entry.userId;
     this.ranking = entry.ranking;
     this.performances = entry.performances;
-    this.adjustments = entry.adjustments;
+    // Auch ein Cache von vor dem Gedächtnis bekommt so die gemerkten Buchungen.
+    this.adjustments = rememberAdjustments(this.props.leagueId, entry.adjustments);
     this.rebuild();
     return isFresh(entry);
   }
@@ -158,9 +164,9 @@ export class StatsPage {
 
       // Ohne Feed stehen die Korrekturen trotzdem in Gesamt, nur ohne Datum;
       // deshalb hält ein Fehler dort die Statistik nicht auf.
-      const [list, adjustments] = await Promise.all([
+      const [list, feed] = await Promise.all([
         Promise.all(ranking.managers.map((m) => client.getManagerPerformance(leagueId, m.id))),
-        client.getPointAdjustments(leagueId).catch((): PointAdjustment[] => []),
+        client.getAdjustments(leagueId).catch((): LeagueAdjustment[] => []),
       ]);
       if (this.closed) return;
       const performances: Record<string, ManagerPerformance> = {};
@@ -168,6 +174,8 @@ export class StatsPage {
         const performance = list[i];
         if (performance) performances[m.id] = performance;
       });
+      // Der Feed verliert ältere Buchungen, das Gedächtnis auf dem Gerät nicht.
+      const adjustments = rememberAdjustments(leagueId, feed);
       this.performances = performances;
       this.adjustments = adjustments;
       saveStats(leagueId, { userId, ranking, performances, adjustments });
@@ -365,17 +373,19 @@ export class StatsPage {
     const title = played.length === 0
       ? 'Noch kein Spieltag'
       : played.length === 1 ? `Spieltag ${first}` : `Spieltage ${first} bis ${last}`;
-    const hint = played.length > 1
-      ? ' Grün ist der Spieltagssieg, Δ der Rückstand auf Platz 1, seitwärts blättern zeigt die übrigen Spieltage.'
-      : ' Grün ist der Spieltagssieg.';
+    const adjustments = adjustmentNotes(standingsBetween(season, current.from, current.to), current);
+    const legend = played.length > 1
+      ? 'Grün ist der Spieltagssieg, Δ der Rückstand auf Platz 1, seitwärts blättern zeigt die übrigen Spieltage.'
+      : 'Grün ist der Spieltagssieg.';
+    const hint = adjustments.summary ? `${adjustments.summary} ${legend}` : legend;
     const note = season.openDay && played.includes(season.openDay)
-      ? openNote(season, 'Spalte und Gesamtsumme sind so lange vorläufig.' + hint)
-      : `<p class="st-note">${hint.trim()}</p>`;
+      ? openNote(season, `Spalte und Gesamtsumme sind so lange vorläufig. ${hint}`)
+      : `<p class="st-note">${hint}</p>`;
     return `
       ${renderRangeTabs(ranges, current.key)}
       ${sectionHead(title, `Saison ${escapeHtml(season.title)}`)}
       ${matrix(season, current)}
-      ${adjustmentNotes(standingsBetween(season, current.from, current.to), current)}
+      ${adjustments.lines}
       ${note}
     `;
   }
@@ -457,20 +467,23 @@ function adjustBadge(amount: number, attrs = ''): string {
 
 /**
  * Je Manager mit Korrektur im Bereich eine Zeile unter der Tabelle: die
- * Summe als Marke, dann die Buchungen mit Datum. Sie erklärt, warum Gesamt
- * nicht die Summe der Spieltage ist. Heben sich Abzug und Bonus auf, fehlt
- * die Marke, die Buchungen stehen trotzdem da.
+ * Summe als Marke, dann die Buchungen mit Datum, Punkte und Budget. Die Marke
+ * zählt nur Punkte: heben sich Abzug und Bonus auf oder ging es nur ums
+ * Budget, fehlt sie, die Buchungen stehen trotzdem da. `summary` erklärt,
+ * warum Gesamt nicht die Summe der Spieltage ist, und gehört in den
+ * Hinweis-Absatz darunter; ohne Punktkorrektur ist sie leer.
  */
-function adjustmentNotes(rows: StandingRow[], range: DayRange): string {
+function adjustmentNotes(rows: StandingRow[], range: DayRange): { lines: string; summary: string } {
   const entries: SeasonAdjustment[] = [];
   const lines = rows.flatMap((row) => {
-    const booked = row.manager.adjustments.filter((a) => a.day >= range.from && a.day <= range.to);
-    if (booked.length === 0) return [];
-    entries.push(...booked);
+    const inRange = (a: SeasonAdjustment): boolean => a.day >= range.from && a.day <= range.to;
+    const points = row.manager.adjustments.filter(inRange);
+    const budget = row.manager.budgetAdjustments.filter(inRange);
+    if (points.length === 0 && budget.length === 0) return [];
+    entries.push(...points);
     const badge = row.adjustment ? `${adjustBadge(row.adjustment)} ` : '';
-    return [`${badge}${escapeHtml(row.manager.name)}: ${describeAdjustments(booked)}.`];
+    return [`${badge}${escapeHtml(row.manager.name)}: ${describeAdjustments(points, budget)}.`];
   });
-  if (lines.length === 0) return '';
   const minus = entries.filter((a) => a.amount < 0).length;
   const plus = entries.length - minus;
   const what = plus === 0
@@ -478,22 +491,50 @@ function adjustmentNotes(rows: StandingRow[], range: DayRange): string {
     : minus === 0
       ? plus === 1 ? 'den Bonus' : 'die Boni'
       : 'Abzüge und Boni';
-  lines[lines.length - 1] += ` Gesamt enthält ${what}, die Spieltage nicht.`;
-  return lines.map((line) => `<p class="st-note">${line}</p>`).join('');
+  return {
+    lines: lines.map((line) => `<p class="st-note">${line}</p>`).join(''),
+    summary: entries.length > 0 ? `Gesamt enthält ${what}, die Spieltage nicht.` : '',
+  };
 }
 
-/** "300 Punkte abgezogen am 19.09.2026", bei mehreren "-300 am 19.09.2026, +50 am …". */
-function describeAdjustments(booked: SeasonAdjustment[]): string {
-  const when = (a: SeasonAdjustment): string => (a.date ? ` am ${DATE.format(new Date(a.date))}` : '');
-  const only = booked.length === 1 ? booked[0] : undefined;
-  if (only) {
-    const size = Math.abs(only.amount);
-    const text = only.amount < 0
-      ? `${num(size)} ${size === 1 ? 'Punkt' : 'Punkte'} abgezogen`
+/**
+ * "300 Punkte abgezogen am 19.09.2026", mit Geldstrafe am selben Tag
+ * "300 Punkte, 10 Mio. € am …", sonst der Reihe nach
+ * "-300 am 19.09.2026, +50 am …, -10 Mio. € am …".
+ */
+function describeAdjustments(points: SeasonAdjustment[], budget: SeasonAdjustment[]): string {
+  const dayOf = (a: SeasonAdjustment): string => (a.date ? DATE.format(new Date(a.date)) : '');
+  const when = (a: SeasonAdjustment): string => (a.date ? ` am ${dayOf(a)}` : '');
+  const verb = (a: SeasonAdjustment): string => (a.amount < 0 ? 'abgezogen' : 'gutgeschrieben');
+  const pointsOf = (a: SeasonAdjustment): string => {
+    const size = Math.abs(a.amount);
+    return `${num(size)} ${size === 1 ? 'Punkt' : 'Punkte'}`;
+  };
+  const point = points.length === 1 ? points[0] : undefined;
+  const fine = budget.length === 1 ? budget[0] : undefined;
+
+  if (point && budget.length === 0) {
+    const size = Math.abs(point.amount);
+    const text = point.amount < 0
+      ? `${pointsOf(point)} abgezogen`
       : `${num(size)} ${size === 1 ? 'Bonuspunkt' : 'Bonuspunkte'}`;
-    return text + when(only);
+    return text + when(point);
   }
-  return booked.map((a) => `${signed(a.amount)}${a.date ? when(a) : ' ohne Datum'}`).join(', ');
+  if (fine && points.length === 0) return `${money(fine.amount)} ${verb(fine)}${when(fine)}`;
+  // Der übliche Fall einer Strafe: Punkte und Geld am selben Tag in dieselbe
+  // Richtung. Ohne Verb, damit die Zeile am Handy nicht umbricht; die Marke
+  // davor zeigt schon, ob es ein Abzug oder ein Bonus ist.
+  if (point && fine && dayOf(point) === dayOf(fine) && point.amount < 0 === fine.amount < 0) {
+    return `${pointsOf(point)}, ${money(fine.amount)}${when(fine)}`;
+  }
+  const time = (a: SeasonAdjustment): number => (a.date ? Date.parse(a.date) : 0);
+  return [
+    ...points.map((a) => ({ a, text: signed(a.amount) })),
+    ...budget.map((a) => ({ a, text: `${a.amount > 0 ? '+' : '-'}${money(a.amount)}` })),
+  ]
+    .sort((x, y) => time(x.a) - time(y.a))
+    .map(({ a, text }) => `${text}${a.date ? when(a) : ' ohne Datum'}`)
+    .join(', ');
 }
 
 function hero(
