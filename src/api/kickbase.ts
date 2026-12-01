@@ -16,6 +16,7 @@ import type {
   CompetitionMatch,
   CompetitionMatchdays,
   CompetitionTable,
+  LeagueAdjustment,
   LeagueId,
   LeagueRanking,
   LoginResult,
@@ -32,7 +33,6 @@ import type {
   PlayerDetails,
   PlayerPerformance,
   PlayerId,
-  PointAdjustment,
   PositionCode,
   SquadPlayer,
   SquadResult,
@@ -299,15 +299,16 @@ export class KickbaseClient {
   }
 
   /**
-   * Punktabzüge und Boni, die ein Liga-Admin gebucht hat, neueste zuerst.
-   * Gegen die echte API geprüft (19.09.2026): `filter=29` liefert nur diese
-   * Einträge. Korrekturen am Budget fallen hier weg.
+   * Was ein Liga-Admin an Punkten und Budget abgezogen oder gutgeschrieben
+   * hat, neueste zuerst. Gegen die echte API geprüft (19.09.2026):
+   * `filter=29` liefert nur diese Einträge. Der Feed reicht nur rund zwei
+   * Monate zurück, siehe `state/adjustments.ts`.
    */
-  async getPointAdjustments(leagueId: LeagueId): Promise<PointAdjustment[]> {
+  async getAdjustments(leagueId: LeagueId): Promise<LeagueAdjustment[]> {
     const wire = await this.request<WireActivitiesResponse>(
       `leagues/${leagueId}/activitiesFeed?max=${ADJUSTMENT_MAX}&filter=${ACTIVITY_ADJUSTMENT}`,
     );
-    return (wire.af ?? []).flatMap(toPointAdjustment);
+    return (wire.af ?? []).flatMap(toAdjustment);
   }
 
   private async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -545,17 +546,19 @@ function toManagerRank(wire: WireRankingUser): ManagerRank {
   };
 }
 
-/** Feed-Eintrag für eine Korrektur durch den Admin; `data.t` 2 heißt Punkte. */
+/** Feed-Eintrag für eine Korrektur durch den Admin; `data.t` 2 heißt Punkte, 1 Budget. */
 const ACTIVITY_ADJUSTMENT = 29;
 const ADJUSTMENT_POINTS = 2;
+const ADJUSTMENT_BUDGET = 1;
 /** Mehr Korrekturen in einer Saison sind nicht zu erwarten. */
 const ADJUSTMENT_MAX = 100;
 
-function toPointAdjustment(wire: WireActivity): PointAdjustment[] {
+function toAdjustment(wire: WireActivity): LeagueAdjustment[] {
   const data = wire.data;
-  if (wire.t !== ACTIVITY_ADJUSTMENT || data?.t !== ADJUSTMENT_POINTS) return [];
-  if (!data.i || !data.amt) return [];
-  return [{ managerId: data.i, amount: data.amt, date: wire.dt ?? '' }];
+  if (wire.t !== ACTIVITY_ADJUSTMENT || !data?.i || !data.amt) return [];
+  const kind = data.t === ADJUSTMENT_POINTS ? 'points' : data.t === ADJUSTMENT_BUDGET ? 'budget' : null;
+  if (!kind) return [];
+  return [{ managerId: data.i, kind, amount: data.amt, date: wire.dt ?? '' }];
 }
 
 /** Spieltage ohne Nummer fallen weg, ohne sie lässt sich nichts einordnen. */

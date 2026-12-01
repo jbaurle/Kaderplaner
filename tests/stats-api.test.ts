@@ -88,7 +88,7 @@ describe('KickbaseClient: Statistik', () => {
     ]);
   });
 
-  it('getPointAdjustments liest nur Punktkorrekturen aus dem Feed', async () => {
+  it('getAdjustments liest Korrekturen an Punkten und Budget aus dem Feed', async () => {
     const { urls } = stubFetch({
       af: [
         { t: 29, dt: '2026-09-19T06:11:07Z', data: { t: 1, adt: 2, amt: -10000000, i: '3614536', n: 'LunaFc1909' } },
@@ -96,8 +96,12 @@ describe('KickbaseClient: Statistik', () => {
         { t: 15, dt: '2026-09-18T10:00:00Z', data: { t: 2, amt: 5, i: 'x' } },
       ],
     });
-    const adjustments = await new KickbaseClient('tok').getPointAdjustments('1909854');
+    const adjustments = await new KickbaseClient('tok').getAdjustments('1909854');
     expect(urls[0]).toBe('/api/leagues/1909854/activitiesFeed?max=100&filter=29');
-    expect(adjustments).toEqual([{ managerId: '3614536', amount: -300, date: '2026-09-19T06:10:34Z' }]);
+    // Der Eintrag mit `t: 15` ist keine Korrektur und fällt weg.
+    expect(adjustments).toEqual([
+      { managerId: '3614536', kind: 'budget', amount: -10000000, date: '2026-09-19T06:11:07Z' },
+      { managerId: '3614536', kind: 'points', amount: -300, date: '2026-09-19T06:10:34Z' },
+    ]);
   });
 });

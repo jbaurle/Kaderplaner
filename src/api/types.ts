@@ -532,13 +532,14 @@ export interface ManagerPerformance {
 }
 
 /**
- * Punkte, die ein Liga-Admin einem Manager abgezogen oder gutgeschrieben hat,
- * aus `leagues/{id}/activitiesFeed`. Die Spieltagspunkte enthalten sie nicht,
- * die Saisonsumme `tp` schon.
+ * Punkte oder Budget, die ein Liga-Admin einem Manager abgezogen oder
+ * gutgeschrieben hat, aus `leagues/{id}/activitiesFeed`. Punkte stehen nicht
+ * in den Spieltagspunkten, in der Saisonsumme `tp` schon.
  */
-export interface PointAdjustment {
+export interface LeagueAdjustment {
   managerId: string;
-  /** Mit Vorzeichen: negativ ist ein Abzug, positiv ein Bonus. */
+  kind: 'points' | 'budget';
+  /** Mit Vorzeichen: negativ ist ein Abzug, positiv ein Bonus. Bei Budget in Euro. */
   amount: number;
   /** Buchungszeit, ISO 8601. */
   date: string;
